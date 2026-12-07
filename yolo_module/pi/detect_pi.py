@@ -54,6 +54,7 @@ class HailoDetector:
         # NMS 출력은 FLOAT32로 받아야 함 (기본 형식 버퍼로는 크기 불일치로 run 실패)
         self.model.output().set_format_type(FormatType.FLOAT32)
         self.in_h, self.in_w = self.model.input().shape[:2]
+        self.input_size = (self.in_w, self.in_h)   # (W, H) TiledDetector가 조각 크기로 씀
         self._cfg_ctx = self.model.configure()
         self.cm = self._cfg_ctx.__enter__()
         self.bindings = self.cm.create_bindings()
@@ -88,6 +89,7 @@ class UltralyticsDetector:
     def __init__(self, weights, imgsz, conf):
         from ultralytics import YOLO
         self.model, self.imgsz, self.conf = YOLO(weights), imgsz, conf
+        self.input_size = (imgsz, imgsz)
 
     def detect(self, frame_bgr):
         b = self.model.predict(frame_bgr, imgsz=self.imgsz, conf=self.conf, verbose=False)[0].boxes
@@ -223,12 +225,40 @@ class Alerter:
 
 
 class TiledDetector:
-    """먼(작은) 드론용 --tile: 화면 전체 + 좌우로 겹치는 정사각형 2조각을 따로 검출해서 합침
-    1280x720을 통째로 넣으면 모델 입력(640)에서 0.5배로 줄지만, 720x720 조각이면 0.89배 → 드론이 1.8배 크게 보임
-    대신 검출을 3번 해서 느려짐. 조각 경계에 잘린 박스는 버리고(다른 조각·전체에서 온전히 잡힘) 겹친 박스는 하나로"""
+    """먼(작은) 드론용 --tile: 화면 전체 + 모델 입력 크기의 조각들을 따로 검출해서 합침
+    조각을 모델 입력 모양(W×H) 그대로 잘라서 축소 없이 1:1로 넣음 → 프레임 해상도를 올린 만큼 드론이 크게 보임
+      FHD 1920x1080 + 736x1280 모델: 1280x736 조각 2x2 = 4개 (통째로면 0.67배)
+      720p 1280x720 + 640 모델     : 640x640 조각 3x2 = 6개 (통째로면 0.5배)
+      프레임이 모델 입력 안에 다 들어가면 (720p + 736x1280 모델) 조각 없이 한 번만 검출
+    조각은 화면을 빈틈없이 덮도록 가로·세로로 고르게 배치하고, 이웃 조각끼리 최소 overlap px 겹침
+    (overlap ≥ 먼 드론 크기면 조각 경계에 걸린 드론도 어느 한 조각엔 온전히 들어감)
+    조각 경계에 잘린 박스는 버리고(다른 조각·전체에서 온전히 잡힘) 겹친 박스는 하나로
+    tile_size=(W, H)로 조각 크기를 직접 정할 수 있음 (예: 640 모델에서 720x720 → 조각 수 줄이고 0.89배)"""
 
-    def __init__(self, det):
+    def __init__(self, det, tile_size=None, overlap=64):
         self.det = det
+        self.tile_size = tile_size or getattr(det, "input_size", None) or (640, 640)
+        self.overlap = overlap
+        self._logged = None   # 조각 배치를 처음 한 번만 출력
+
+    @staticmethod
+    def _starts(length, tile, overlap):
+        """길이 length를 tile 크기 조각으로 덮는 시작 좌표들 (양 끝은 화면 끝에 맞춤)"""
+        if length <= tile:
+            return [0]
+        n = int(np.ceil((length - overlap) / max(tile - overlap, 1)))
+        return [int(round(v)) for v in np.linspace(0, length - tile, max(n, 2))]
+
+    def _grid(self, h, w):
+        tw, th = min(self.tile_size[0], w), min(self.tile_size[1], h)
+        xs = self._starts(w, tw, self.overlap)
+        ys = self._starts(h, th, self.overlap)
+        if (h, w) != self._logged:
+            self._logged = (h, w)
+            n = len(xs) * len(ys)
+            print(f"[tile] 프레임 {w}x{h}, 조각 {tw}x{th} x {n}개"
+                  + (" (+전체 1번)" if n > 1 else " → 조각 없이 전체만 검출"))
+        return tw, th, xs, ys
 
     @property
     def conf(self):                       # detect_stereo가 오른쪽 카메라 기준을 잠깐 바꿀 때 그대로 전달
@@ -240,14 +270,20 @@ class TiledDetector:
 
     def detect(self, frame):
         h, w = frame.shape[:2]
-        side = min(h, w)
-        parts = [self.det.detect(frame)]
-        for x0 in ([0, w - side] if w > side else []):
-            b, s, c = self.det.detect(np.ascontiguousarray(frame[:, x0:x0 + side]))
-            b = np.asarray(b, np.float64).reshape(-1, 4).copy()
-            b[:, [0, 2]] += x0
-            cut = ((x0 > 0) & (b[:, 0] <= x0 + 2)) | ((x0 + side < w) & (b[:, 2] >= x0 + side - 2))
-            parts.append((b[~cut], np.asarray(s)[~cut], np.asarray(c)[~cut]))
+        tw, th, xs, ys = self._grid(h, w)
+        parts = [self.det.detect(frame)]   # 전체: 조각보다 큰(가까운) 드론용
+        if len(xs) * len(ys) == 1:         # 조각 1개 = 전체 화면 → 같은 검출을 또 할 필요 없음
+            return parts[0]
+        for y0 in ys:
+            for x0 in xs:
+                b, s, c = self.det.detect(np.ascontiguousarray(frame[y0:y0 + th, x0:x0 + tw]))
+                b = np.asarray(b, np.float64).reshape(-1, 4).copy()
+                b[:, [0, 2]] += x0
+                b[:, [1, 3]] += y0
+                # 화면 끝이 아닌 조각 경계에 닿은 박스 = 잘린 드론 → 버림
+                cut = (((x0 > 0) & (b[:, 0] <= x0 + 2)) | ((x0 + tw < w) & (b[:, 2] >= x0 + tw - 2)) |
+                       ((y0 > 0) & (b[:, 1] <= y0 + 2)) | ((y0 + th < h) & (b[:, 3] >= y0 + th - 2)))
+                parts.append((b[~cut], np.asarray(s)[~cut], np.asarray(c)[~cut]))
         b = np.concatenate([np.asarray(p[0], np.float64).reshape(-1, 4) for p in parts])
         s = np.concatenate([np.asarray(p[1], np.float64).reshape(-1) for p in parts])
         c = np.concatenate([np.asarray(p[2]).reshape(-1).astype(int) for p in parts])

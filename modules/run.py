@@ -62,8 +62,8 @@ def make_detector(args):
         det = HailoDetector(args.hef, args.conf)
     else:
         det = UltralyticsDetector(args.weights, args.imgsz, args.conf)
-    if args.tile:  #먼 드론용: 화면 전체 + 좌우 조각 따로 검출 (드론 1.8배 크게, 대신 3배 느림)
-        det = TiledDetector(det)
+    if args.tile:  #먼 드론용: 화면 전체 + 모델 입력 크기 조각들 따로 검출 (축소 없이 1:1, 대신 조각 수만큼 느림)
+        det = TiledDetector(det, tile_size=args.tile_size, overlap=args.tile_overlap)
     return det
 
 
@@ -281,6 +281,15 @@ class Pipeline:
 
 
 # ---------------------------------------------------------------- main
+def _wxh(s: str):
+    """'1280x736' → (1280, 736)"""
+    try:
+        w, h = (int(v) for v in s.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"WxH 형식이어야 함 (예: 1280x736): {s}")
+    return w, h
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="SP_DEWS 관측소 파이프라인")
     ap.add_argument("--mode", choices=["stereo", "mono"], default="stereo",
@@ -293,7 +302,12 @@ def parse_args(argv=None):
     g.add_argument("--imgsz", type=int, default=640)
     g.add_argument("--conf", type=float, default=0.35)
     g.add_argument("--max-box", type=float, default=0.5, help="화면 폭·높이의 이 비율보다 큰 박스는 오탐으로 버림")
-    g.add_argument("--tile", action="store_true", help="먼 드론용: 화면을 조각내서 검출 (드론 1.8배 크게, 대신 느려짐)")
+    g.add_argument("--tile", action="store_true",
+                   help="먼 드론용: 화면을 모델 입력 크기 조각으로 나눠 축소 없이 검출 (대신 조각 수만큼 느려짐)")
+    g.add_argument("--tile-size", type=_wxh, default=None, metavar="WxH",
+                   help="조각 크기 직접 지정 (기본: 모델 입력 크기). 예: 640 모델에서 720x720이면 조각 수가 줄어듦")
+    g.add_argument("--tile-overlap", type=int, default=64,
+                   help="이웃 조각끼리 최소 겹침(px). 먼 드론 크기보다 크게")
     g.add_argument("--fps", type=int, default=30, help="트래커에 알려줄 대략적 프레임레이트")
     g.add_argument("--min-hits", type=int, default=5, help="이만큼 프레임 추적돼야 표적 확정")
     g.add_argument("--drone-size", type=float, default=0.35, help="거리 추정용 드론 크기(m)")

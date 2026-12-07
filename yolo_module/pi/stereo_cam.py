@@ -10,7 +10,7 @@ import cv2
 
 
 class StereoCamera:
-    def __init__(self, size=(1280, 720), fps=30, sync=True, lens_pos=0.0, swap=False):
+    def __init__(self, size=(1920, 1080), fps=30, sync=True, lens_pos=0.0, swap=False):
         from picamera2 import Picamera2
         from libcamera import controls
 

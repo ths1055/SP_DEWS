@@ -29,8 +29,9 @@ def main():
     ap.add_argument("--out", default="calib_imgs")
     ap.add_argument("--cols", type=int, default=9)
     ap.add_argument("--rows", type=int, default=6)
-    ap.add_argument("--width", type=int, default=1280)
-    ap.add_argument("--height", type=int, default=720)
+    # 여기서 찍은 해상도가 calib의 size가 되고, run.py 스테레오는 그 해상도로 카메라를 엶
+    ap.add_argument("--width", type=int, default=1920)
+    ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--auto", action="store_true")
     ap.add_argument("--interval", type=float, default=2.0)
     ap.add_argument("--swap", action="store_true")
@@ -39,7 +40,14 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     pattern = (args.cols, args.rows)
     cam = StereoCamera((args.width, args.height), fps=15, swap=args.swap)
-    n = len([f for f in os.listdir(args.out) if f.startswith("left_")])
+    old = sorted(f for f in os.listdir(args.out) if f.startswith("left_"))
+    n = len(old)
+    if old:
+        h, w = cv2.imread(os.path.join(args.out, old[0])).shape[:2]
+        if (w, h) != (args.width, args.height):
+            cam.close()
+            raise SystemExit(f"{args.out}에 {w}x{h} 사진이 이미 있음 (지금 {args.width}x{args.height}). "
+                             f"해상도가 섞이면 캘리브레이션이 틀어지니 --out을 새 폴더로")
     last = 0.0
     print(f"저장 위치: {args.out} (기존 {n}쌍)")
 

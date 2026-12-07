@@ -62,6 +62,7 @@ mv yolov8n.hef drone.hef      # AI HAT+ 26TOPS면 --hw-arch hailo8
 
 1. 체커보드 출력: 안쪽 꼭짓점 9x6 (칸 10x7), 한 칸 25~40mm. **폼보드에 평평하게** 붙이기
 2. 촬영 (20~40쌍, 거리·각도·위치 다양하게, 화면 가장자리도)
+   기본 1920x1080(FHD). 여기서 찍은 해상도로 스테레오 검출이 돌아감 (`--width/--height`로 변경)
    ```bash
    python3 capture_calib.py --out calib_imgs          # SPACE 저장
    python3 capture_calib.py --out calib_imgs --auto   # 화면 없을 때

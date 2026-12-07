@@ -40,7 +40,12 @@ def main():
             continue
         gl = cv2.imread(lp, cv2.IMREAD_GRAYSCALE)
         gr = cv2.imread(rp, cv2.IMREAD_GRAYSCALE)
-        size = gl.shape[::-1]
+        if size is None:
+            size = gl.shape[::-1]
+        if gl.shape[::-1] != size or gr.shape[::-1] != size:
+            # 예전 720p 사진과 FHD 사진이 섞이면 계산이 틀어짐 → 첫 사진 해상도와 다른 건 빼고 계산
+            print(f"skip {os.path.basename(lp)}: 해상도 {gl.shape[1]}x{gl.shape[0]} ≠ {size[0]}x{size[1]}")
+            continue
         okl, cl = cv2.findChessboardCorners(gl, pattern)
         okr, cr = cv2.findChessboardCorners(gr, pattern)
         if not (okl and okr):
